@@ -25,6 +25,11 @@ def _today():
     return datetime.datetime.now().strftime("%Y-%m-%d")
 
 
+def _now_parts():
+    now = datetime.datetime.now()
+    return now.strftime("%Y-%m-%d"), now.hour
+
+
 def acquire_single_instance(name="ProxyTraceCollector"):
     """Windows 命名互斥量实现单实例；返回 False 表示已有实例在运行。"""
     global _mutex_handle
@@ -55,11 +60,27 @@ def _extract(conn):
 
 
 def _flush(storage, agg):
-    rows = [
+    """agg: (date, hour, host, process, node, policy, proxied) -> [up, down, cn]。
+
+    同时落两张表：日表按天合并（原有口径不变），小时表供走势图按小时取数。
+    """
+    daily = {}
+    hourly_rows = []
+    for (date, hour, host, process, node, policy, proxied), (up, down, cn) in agg.items():
+        hourly_rows.append((date, hour, host, process, node, policy, proxied, up, down, cn))
+        dk = (date, host, process, node, policy, proxied)
+        d = daily.get(dk)
+        if d is None:
+            daily[dk] = [up, down, cn]
+        else:
+            d[0] += up
+            d[1] += down
+            d[2] += cn
+    storage.upsert_batch(
         (date, host, process, node, policy, proxied, up, down, cn)
-        for (date, host, process, node, policy, proxied), (up, down, cn) in agg.items()
-    ]
-    storage.upsert_batch(rows)
+        for (date, host, process, node, policy, proxied), (up, down, cn) in daily.items()
+    )
+    storage.upsert_hourly_batch(hourly_rows)
 
 
 def run(stop_event=None, single_instance=True):
@@ -98,7 +119,7 @@ def run(stop_event=None, single_instance=True):
     client = MihomoClient(cfg)
 
     prev = {}   # 连接 id -> (上次 upload, 上次 download)
-    agg = {}    # (date, host, process, node, policy, proxied) -> [up, down, conns]
+    agg = {}    # (date, hour, host, process, node, policy, proxied) -> [up, down, conns]
 
     print(f"[collector] 启动 | 传输={client.transport} | 数据库={db_path}")
     connected = False
@@ -119,7 +140,7 @@ def run(stop_event=None, single_instance=True):
             stop_event.wait(max(poll_interval, 2.0))
             continue
 
-        date = _today()
+        date, hour = _now_parts()
         seen = {}
         for c in data.get("connections") or []:
             cid = c.get("id")
@@ -142,7 +163,7 @@ def run(stop_event=None, single_instance=True):
             if not is_new and d_up == 0 and d_down == 0:
                 continue
             host, process, node, policy, proxied = _extract(c)
-            key = (date, host, process, node, policy, proxied)
+            key = (date, hour, host, process, node, policy, proxied)
             a = agg.get(key)
             if a is None:
                 a = [0, 0, 0]

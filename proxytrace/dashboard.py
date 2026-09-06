@@ -52,6 +52,15 @@ PAGE = r"""<!DOCTYPE html>
               border-radius:5px; padding:5px 11px; cursor:pointer; font-size:12px;
               margin-left:6px; }
   .todaybtn:hover { color:var(--accent); border-color:var(--accent); }
+  .trendwrap { position:relative; background:var(--card); border:1px solid var(--line);
+               border-radius:10px; padding:10px 10px 6px; margin-bottom:16px; }
+  #trend { width:100%; height:190px; display:block; cursor:crosshair; }
+  .legend { position:absolute; top:16px; right:18px; display:flex; gap:12px;
+            font-size:11px; color:var(--mut); }
+  .legend i { display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:4px; }
+  #tip { position:absolute; display:none; pointer-events:none; background:rgba(10,16,26,.95);
+         border:1px solid var(--line); border-radius:6px; padding:6px 9px; font-size:12px;
+         color:var(--fg); white-space:nowrap; z-index:5; }
   #range { font-size:14px; font-variant-numeric:tabular-nums; }
   .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
   .seg button { background:#0d1117; color:var(--mut); border:0; padding:6px 12px;
@@ -121,6 +130,15 @@ PAGE = r"""<!DOCTYPE html>
   </div>
 
   <div class="summary" id="summary"></div>
+  <div class="trendwrap">
+    <div class="legend">
+      <span><i style="background:#5f46ff"></i>总流量</span>
+      <span><i style="background:#31d184"></i>下行</span>
+      <span><i style="background:#3db8ff"></i>上行</span>
+    </div>
+    <canvas id="trend"></canvas>
+    <div id="tip"></div>
+  </div>
   <div id="result"></div>
 </div>
 <div class="overlay" id="overlay">已停止采集，程序已退出。<br>可以关闭此页面了。</div>
@@ -181,6 +199,7 @@ async function load() {
   const [f, t] = rangeFor(period, anchor);
   $("#range").textContent = `${fmtSlash(f)} -> ${fmtSlash(t)}`;
   $("#next").disabled = iso(t) >= iso(new Date());  // 下一段完全在未来时禁止再前进
+  loadTrend(f, t);  // 走势图异步加载，不阻塞表格
   try {
     const r = await fetch(`/api/top?from=${iso(f)}&to=${iso(t)}&dim=${dim}&top=${top}&proxied=${proxied}`);
     render(await r.json());
@@ -240,6 +259,133 @@ function escapeHtml(s) {
     ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 }
 
+/* ---- 流量走势图（画法移植自 traffic-monitor：canvas 手绘渐变面积线） ---- */
+const TC = { total: "#5f46ff", upload: "#3db8ff", download: "#31d184" };
+let trendData = null, trendHover = -1;
+
+async function loadTrend(f, t) {
+  const bucket = period === "day" ? "hour" : (period === "year" ? "month" : "day");
+  try {
+    const r = await fetch(`/api/trend?from=${iso(f)}&to=${iso(t)}&bucket=${bucket}&proxied=${proxied}`);
+    trendData = await r.json();
+  } catch (e) { trendData = null; }
+  drawTrend();
+}
+
+function drawTrend() {
+  const canvas = $("#trend");
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const width = Math.max(320, Math.floor(rect.width));
+  const height = Math.max(160, Math.floor(rect.height));
+  canvas.width = width * dpr;
+  canvas.height = height * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const pts = (trendData && trendData.points) || [];
+  const left = 52, right = width - 14, top = 20, bottom = height - 26;
+
+  const max = Math.max(...pts.map(p => p.upload + p.download), 1);
+  ctx.strokeStyle = "rgba(139,151,167,.35)"; ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = top + ((bottom - top) / 4) * i;
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
+  }
+  ctx.fillStyle = "#8b97a7"; ctx.font = '11px "Segoe UI", sans-serif'; ctx.textAlign = "left";
+  ctx.fillText(fmt(max), 6, top + 4);
+  ctx.fillText("0", left - 10, bottom + 4);
+
+  // 旧日期没有小时级记录：明确提示而非画一条误导性的零线
+  if (trendData && trendData.bucket === "hour" && trendData.covered === false) {
+    ctx.fillStyle = "#8b97a7"; ctx.textAlign = "center";
+    ctx.font = '13px "Segoe UI", sans-serif';
+    ctx.fillText("该日期早于小时级记录，无小时曲线（小时统计自功能上线起积累）", width / 2, height / 2);
+    return;
+  }
+  if (!pts.length) {
+    ctx.fillStyle = "#8b97a7"; ctx.textAlign = "center";
+    ctx.fillText("该时段暂无流量数据", width / 2, height / 2);
+    return;
+  }
+
+  const n = pts.length;
+  const X = i => left + ((right - left) * i) / Math.max(n - 1, 1);
+  const Y = v => bottom - ((bottom - top) * v) / max;
+
+  // X 刻度：约 6 个，均匀抽取
+  const tickCount = Math.min(6, n);
+  const ticks = [...new Set(Array.from({length: tickCount}, (_, i) =>
+    Math.round((n - 1) * i / Math.max(tickCount - 1, 1))))];
+  ctx.save();
+  ctx.setLineDash([4, 6]); ctx.strokeStyle = "rgba(139,151,167,.25)";
+  ticks.forEach(i => {
+    ctx.beginPath(); ctx.moveTo(X(i), top); ctx.lineTo(X(i), bottom); ctx.stroke();
+  });
+  ctx.restore();
+  ctx.fillStyle = "#8b97a7"; ctx.textAlign = "center";
+  ticks.forEach(i => ctx.fillText(pts[i].t, X(i), height - 8));
+
+  const totalPts = pts.map((p, i) => [X(i), Y(p.upload + p.download)]);
+  const upPts    = pts.map((p, i) => [X(i), Y(p.upload)]);
+  const downPts  = pts.map((p, i) => [X(i), Y(p.download)]);
+
+  const grad = ctx.createLinearGradient(0, top, 0, bottom);
+  grad.addColorStop(0, "rgba(95,70,255,.18)");
+  grad.addColorStop(1, "rgba(95,70,255,.02)");
+  ctx.beginPath();
+  totalPts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  ctx.lineTo(right, bottom); ctx.lineTo(left, bottom); ctx.closePath();
+  ctx.fillStyle = grad; ctx.fill();
+
+  const line = (arr, color, w) => {
+    ctx.beginPath();
+    arr.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.strokeStyle = color; ctx.lineWidth = w; ctx.stroke();
+  };
+  line(totalPts, TC.total, 2.5);
+  line(upPts, TC.upload, 1.6);
+  line(downPts, TC.download, 1.6);
+
+  if (trendHover >= 0 && trendHover < n) {
+    const px = X(trendHover);
+    ctx.save();
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = "rgba(95,70,255,.45)";
+    ctx.beginPath(); ctx.moveTo(px, top); ctx.lineTo(px, bottom); ctx.stroke();
+    ctx.restore();
+    [[Y(pts[trendHover].upload + pts[trendHover].download), TC.total],
+     [Y(pts[trendHover].download), TC.download],
+     [Y(pts[trendHover].upload), TC.upload]].forEach(([y, c]) => {
+      ctx.beginPath(); ctx.arc(px, y, 4, 0, Math.PI * 2); ctx.fillStyle = "#fff"; ctx.fill();
+      ctx.beginPath(); ctx.arc(px, y, 2.5, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill();
+    });
+  }
+}
+
+function bindTrendHover() {
+  const canvas = $("#trend"), tip = $("#tip");
+  canvas.addEventListener("mousemove", e => {
+    const pts = (trendData && trendData.points) || [];
+    if (!pts.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const left = 52, right = rect.width - 14;
+    const rel = (e.clientX - rect.left - left) / Math.max(right - left, 1);
+    const idx = Math.max(0, Math.min(pts.length - 1, Math.round(rel * (pts.length - 1))));
+    if (idx !== trendHover) { trendHover = idx; drawTrend(); }
+    const p = pts[idx];
+    tip.innerHTML = `<b>${p.t}</b><br>下行 ${fmt(p.download)} · 上行 ${fmt(p.upload)}<br>合计 <b>${fmt(p.upload + p.download)}</b>`;
+    tip.style.display = "block";
+    const wrap = canvas.parentElement.getBoundingClientRect();
+    const x = e.clientX - wrap.left + 14;
+    tip.style.left = (x + tip.offsetWidth > wrap.width - 8 ? x - tip.offsetWidth - 28 : x) + "px";
+    tip.style.top = (e.clientY - wrap.top - 10) + "px";
+  });
+  canvas.addEventListener("mouseleave", () => {
+    trendHover = -1; tip.style.display = "none"; drawTrend();
+  });
+}
+
 function bindSeg(id, setter) {
   document.querySelectorAll(`#${id} button`).forEach(b => {
     b.onclick = () => {
@@ -268,6 +414,8 @@ $("#today").addEventListener("click", () => {
   anchor = n;
   load();
 });
+bindTrendHover();
+window.addEventListener("resize", drawTrend);
 $("#refresh").addEventListener("click", load);
 $("#top").addEventListener("change", load);
 $("#stop").addEventListener("click", async () => {
@@ -361,6 +509,24 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 st.close()
             self._json({"rows": rows, "summary": summary})
+            return
+
+        if u.path == "/api/trend":
+            q = parse_qs(u.query)
+            d_from = (q.get("from") or [datetime.date.today().strftime("%Y-%m-%d")])[0]
+            d_to = (q.get("to") or [d_from])[0]
+            bucket = (q.get("bucket") or ["day"])[0]
+            if bucket not in ("hour", "day", "month"):
+                bucket = "day"
+            pr = (q.get("proxied") or ["all"])[0]
+            proxied = True if pr == "1" else (False if pr == "0" else None)
+            st = Storage(db_path)
+            try:
+                points = st.query_trend(d_from, d_to, bucket=bucket, proxied=proxied)
+                covered = True if bucket != "hour" else st.hourly_covered(d_from)
+            finally:
+                st.close()
+            self._json({"points": points, "covered": covered, "bucket": bucket})
             return
 
         self._json({"error": "not found"}, 404)
