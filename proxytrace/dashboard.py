@@ -32,14 +32,27 @@ PAGE = r"""<!DOCTYPE html>
   .stopbtn { background:#3a1f24; color:#fda4af; border:1px solid #5b2a32;
              border-radius:6px; padding:7px 14px; cursor:pointer; font-size:13px; }
   .stopbtn:hover { background:#4a262c; }
+  .refreshbtn { background:#0d1117; color:var(--fg); border:1px solid var(--line);
+                border-radius:6px; padding:6px 14px; cursor:pointer; font-size:14px; }
+  .refreshbtn:hover { border-color:var(--accent); color:var(--accent); }
   .wrap { padding:18px 24px; max-width:1100px; margin:0 auto; }
   .controls { display:flex; flex-wrap:wrap; gap:14px; align-items:center;
               background:var(--card); border:1px solid var(--line); border-radius:10px;
               padding:14px 16px; margin-bottom:16px; }
   .controls label { color:var(--mut); margin-right:6px; }
-  select, input[type=date], input[type=number] {
+  select, input[type=number] {
     background:#0d1117; color:var(--fg); border:1px solid var(--line);
     border-radius:6px; padding:6px 8px; font-size:14px; }
+  .step { display:inline-flex; gap:2px; vertical-align:middle; margin-right:8px; }
+  .step button { background:#0d1117; color:var(--mut); border:1px solid var(--line);
+                 border-radius:5px; padding:5px 11px; cursor:pointer; font-size:12px; line-height:1; }
+  .step button:hover:not(:disabled) { color:var(--accent); border-color:var(--accent); }
+  .step button:disabled { opacity:.35; cursor:default; }
+  .todaybtn { background:#0d1117; color:var(--mut); border:1px solid var(--line);
+              border-radius:5px; padding:5px 11px; cursor:pointer; font-size:12px;
+              margin-left:6px; }
+  .todaybtn:hover { color:var(--accent); border-color:var(--accent); }
+  #range { font-size:14px; font-variant-numeric:tabular-nums; }
   .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
   .seg button { background:#0d1117; color:var(--mut); border:0; padding:6px 12px;
                 cursor:pointer; font-size:14px; }
@@ -72,7 +85,22 @@ PAGE = r"""<!DOCTYPE html>
 </header>
 <div class="wrap">
   <div class="controls">
-    <span><label>日期</label><input type="date" id="date"></span>
+    <span><label>周期</label>
+      <span class="seg" id="period">
+        <button data-v="day" class="active">日</button>
+        <button data-v="week">周</button>
+        <button data-v="month">月</button>
+        <button data-v="year">年</button>
+      </span>
+    </span>
+    <span><label>日期</label>
+      <span class="step">
+        <button id="prev" title="上一周期">▲</button>
+        <button id="next" title="下一周期">▼</button>
+      </span>
+      <span id="range"></span>
+      <button id="today" class="todaybtn" title="跳回包含今天的周期">回到今天</button>
+    </span>
     <span><label>维度</label>
       <span class="seg" id="dim">
         <button data-v="host" class="active">域名</button>
@@ -83,12 +111,13 @@ PAGE = r"""<!DOCTYPE html>
     </span>
     <span><label>范围</label>
       <span class="seg" id="proxied">
-        <button data-v="all" class="active">全部</button>
-        <button data-v="1">仅代理</button>
+        <button data-v="all">全部</button>
+        <button data-v="1" class="active">仅代理</button>
         <button data-v="0">仅直连</button>
       </span>
     </span>
     <span><label>显示前</label><input type="number" id="top" value="30" min="5" max="500" style="width:70px"> 项</span>
+    <button class="refreshbtn" id="refresh">↻ 刷新</button>
   </div>
 
   <div class="summary" id="summary"></div>
@@ -98,7 +127,36 @@ PAGE = r"""<!DOCTYPE html>
 
 <script>
 const $ = (s) => document.querySelector(s);
-let dim = "host", proxied = "all";
+let dim = "host", proxied = "1", period = "day";  // 默认仅代理
+let anchor = null;   // 当前周期的锚点日期
+
+function parseISO(s) {  // "YYYY-MM-DD" 按本地时区解析，避免 UTC 偏移
+  const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d);
+}
+function iso(d) { return d.toLocaleDateString("sv"); }  // YYYY-MM-DD 本地
+function fmtSlash(d) { return iso(d).replace(/-/g, "/"); }  // YYYY/MM/DD
+function weekStart(d) {  // 周一为一周起点
+  const x = new Date(d); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return x;
+}
+function rangeFor(p, a) {  // 锚点日期所在的完整周期 [起, 末]
+  if (p === "week") {
+    const s = weekStart(a), e = new Date(s); e.setDate(s.getDate() + 6); return [s, e];
+  }
+  if (p === "month") return [new Date(a.getFullYear(), a.getMonth(), 1),
+                             new Date(a.getFullYear(), a.getMonth() + 1, 0)];
+  if (p === "year")  return [new Date(a.getFullYear(), 0, 1),
+                             new Date(a.getFullYear(), 11, 31)];
+  return [a, a];  // day：两个日期相同
+}
+function shift(n) {  // ▲▼ 按钮：按当前周期步进（日/周/月/年）
+  const a = new Date(anchor);
+  if (period === "day")        a.setDate(a.getDate() + n);
+  else if (period === "week")  a.setDate(a.getDate() + 7 * n);
+  else if (period === "month") { a.setDate(1); a.setMonth(a.getMonth() + n); }  // 置 1 日防月末溢出
+  else                       { a.setMonth(0); a.setDate(1); a.setFullYear(a.getFullYear() + n); }
+  anchor = a;
+  load();
+}
 
 function fmt(n) {
   n = Number(n || 0);
@@ -109,19 +167,22 @@ function fmt(n) {
 function pct(a, b) { return b > 0 ? (a/b*100).toFixed(1) + "%" : "0%"; }
 
 async function loadDates() {
+  if (anchor) return;
+  let latest = iso(new Date());
   try {
     const r = await fetch("/api/dates"); const j = await r.json();
-    const d = $("#date");
-    const today = new Date().toLocaleDateString("sv");  // YYYY-MM-DD 本地
-    if (!d.value) d.value = (j.dates && j.dates.length) ? j.dates[0] : today;
+    if (j.dates && j.dates.length) latest = j.dates[0];  // 降序，取最新有数据的日期
   } catch (e) {}
+  anchor = parseISO(latest);
 }
 
 async function load() {
-  const date = $("#date").value;
   const top = $("#top").value || 30;
+  const [f, t] = rangeFor(period, anchor);
+  $("#range").textContent = `${fmtSlash(f)} -> ${fmtSlash(t)}`;
+  $("#next").disabled = iso(t) >= iso(new Date());  // 下一段完全在未来时禁止再前进
   try {
-    const r = await fetch(`/api/top?date=${date}&dim=${dim}&top=${top}&proxied=${proxied}`);
+    const r = await fetch(`/api/top?from=${iso(f)}&to=${iso(t)}&dim=${dim}&top=${top}&proxied=${proxied}`);
     render(await r.json());
   } catch (e) {
     $("#result").innerHTML = `<div class="empty">读取数据失败，程序可能已停止。</div>`;
@@ -131,8 +192,12 @@ async function load() {
 function render(j) {
   const s = j.summary || {};
   const grand = (s.proxied_total||0) + (s.direct_total||0);
+  const today = iso(new Date());
+  const [f, t] = rangeFor(period, anchor);
+  const names = {day:"当日", week:"本周", month:"本月", year:"今年"};
+  const plabel = (iso(f) <= today && today <= iso(t)) ? names[period] : "该时段";
   $("#summary").innerHTML =
-    `当日总流量 <b>${fmt(grand)}</b>` +
+    `${plabel}总流量 <b>${fmt(grand)}</b>` +
     ` ·  代理 <b>${fmt(s.proxied_total)}</b> (${pct(s.proxied_total, grand)})` +
     ` ·  直连 <b>${fmt(s.direct_total)}</b>` +
     ` ·  下行 <b>${fmt(s.download)}</b> 上行 <b>${fmt(s.upload)}</b>` +
@@ -140,7 +205,7 @@ function render(j) {
 
   const rows = j.rows || [];
   if (!rows.length) {
-    $("#result").innerHTML = `<div class="empty">该日暂无数据。<br>请确认采集程序正在运行，并稍候产生流量后刷新。</div>`;
+    $("#result").innerHTML = `<div class="empty">该时段暂无数据。<br>请确认采集程序正在运行，并稍候产生流量后刷新。</div>`;
     return;
   }
   const max = rows[0].total || 1;
@@ -188,7 +253,22 @@ function bindSeg(id, setter) {
 
 bindSeg("dim", v => dim = v);
 bindSeg("proxied", v => proxied = v);
-$("#date").addEventListener("change", load);
+function setPeriod(v) {
+  period = v;
+  document.querySelectorAll("#period button").forEach(x =>
+    x.classList.toggle("active", x.dataset.v === v));
+  load();
+}
+document.querySelectorAll("#period button").forEach(
+  b => { b.onclick = () => setPeriod(b.dataset.v); });
+$("#prev").addEventListener("click", () => shift(-1));
+$("#next").addEventListener("click", () => shift(1));
+$("#today").addEventListener("click", () => {
+  const n = new Date(); n.setHours(0, 0, 0, 0);
+  anchor = n;
+  load();
+});
+$("#refresh").addEventListener("click", load);
 $("#top").addEventListener("change", load);
 $("#stop").addEventListener("click", async () => {
   if (!confirm("确定要停止采集并退出程序吗？\n停止后将不再记录流量，网页也会失效。")) return;
@@ -252,6 +332,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/top":
             q = parse_qs(u.query)
             date = (q.get("date") or [datetime.date.today().strftime("%Y-%m-%d")])[0]
+            d_from = (q.get("from") or [date])[0]
+            d_to = (q.get("to") or [d_from])[0]
             dim = (q.get("dim") or ["host"])[0]
             try:
                 top = int((q.get("top") or ["30"])[0])
@@ -261,8 +343,8 @@ class Handler(BaseHTTPRequestHandler):
             proxied = True if pr == "1" else (False if pr == "0" else None)
             st = Storage(db_path)
             try:
-                rows = st.query_top(date, date, dim=dim, top_n=top, proxied=proxied)
-                summary = st.query_summary(date, date)
+                rows = st.query_top(d_from, d_to, dim=dim, top_n=top, proxied=proxied)
+                summary = st.query_summary(d_from, d_to)
             finally:
                 st.close()
             self._json({"rows": rows, "summary": summary})
