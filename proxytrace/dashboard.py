@@ -264,7 +264,7 @@ const TC = { total: "#5f46ff", upload: "#3db8ff", download: "#31d184" };
 let trendData = null, trendHover = -1;
 
 async function loadTrend(f, t) {
-  const bucket = period === "day" ? "hour" : (period === "year" ? "month" : "day");
+  const bucket = period === "day" ? "slot" : (period === "year" ? "month" : "day");
   try {
     const r = await fetch(`/api/trend?from=${iso(f)}&to=${iso(t)}&bucket=${bucket}&proxied=${proxied}`);
     trendData = await r.json();
@@ -297,11 +297,11 @@ function drawTrend() {
   ctx.fillText(fmt(max), 6, top + 4);
   ctx.fillText("0", left - 10, bottom + 4);
 
-  // 旧日期没有小时级记录：明确提示而非画一条误导性的零线
-  if (trendData && trendData.bucket === "hour" && trendData.covered === false) {
+  // 旧日期没有 5 分钟级记录：明确提示而非画一条误导性的零线
+  if (trendData && trendData.bucket === "slot" && trendData.covered === false) {
     ctx.fillStyle = "#8b97a7"; ctx.textAlign = "center";
     ctx.font = '13px "Segoe UI", sans-serif';
-    ctx.fillText("该日期早于小时级记录，无小时曲线（小时统计自功能上线起积累）", width / 2, height / 2);
+    ctx.fillText("该日期早于 5 分钟级记录，无当日曲线（精细统计自功能上线起积累）", width / 2, height / 2);
     return;
   }
   if (!pts.length) {
@@ -314,10 +314,15 @@ function drawTrend() {
   const X = i => left + ((right - left) * i) / Math.max(n - 1, 1);
   const Y = v => bottom - ((bottom - top) * v) / max;
 
-  // X 刻度：约 6 个，均匀抽取
-  const tickCount = Math.min(6, n);
-  const ticks = [...new Set(Array.from({length: tickCount}, (_, i) =>
-    Math.round((n - 1) * i / Math.max(tickCount - 1, 1))))];
+  // X 刻度：slot 桶取整 4 小时点（00:00/04:00/...），其余按点数均分约 6 个
+  let ticks;
+  if (trendData && trendData.bucket === "slot") {
+    ticks = [0, 48, 96, 144, 192, 240];
+  } else {
+    const tickCount = Math.min(6, n);
+    ticks = [...new Set(Array.from({length: tickCount}, (_, i) =>
+      Math.round((n - 1) * i / Math.max(tickCount - 1, 1))))];
+  }
   ctx.save();
   ctx.setLineDash([4, 6]); ctx.strokeStyle = "rgba(139,151,167,.25)";
   ticks.forEach(i => {
@@ -516,14 +521,16 @@ class Handler(BaseHTTPRequestHandler):
             d_from = (q.get("from") or [datetime.date.today().strftime("%Y-%m-%d")])[0]
             d_to = (q.get("to") or [d_from])[0]
             bucket = (q.get("bucket") or ["day"])[0]
-            if bucket not in ("hour", "day", "month"):
+            if bucket == "hour":   # 旧叫法兼容
+                bucket = "slot"
+            if bucket not in ("slot", "day", "month"):
                 bucket = "day"
             pr = (q.get("proxied") or ["all"])[0]
             proxied = True if pr == "1" else (False if pr == "0" else None)
             st = Storage(db_path)
             try:
                 points = st.query_trend(d_from, d_to, bucket=bucket, proxied=proxied)
-                covered = True if bucket != "hour" else st.hourly_covered(d_from)
+                covered = True if bucket != "slot" else st.slots_covered(d_from)
             finally:
                 st.close()
             self._json({"points": points, "covered": covered, "bucket": bucket})

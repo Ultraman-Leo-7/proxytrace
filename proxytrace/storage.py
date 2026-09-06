@@ -17,9 +17,9 @@ CREATE TABLE IF NOT EXISTS traffic (
   PRIMARY KEY (date, host, process, node)
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_date ON traffic(date);
-CREATE TABLE IF NOT EXISTS traffic_hourly (
+CREATE TABLE IF NOT EXISTS traffic_slots (
   date     TEXT    NOT NULL,
-  hour     INTEGER NOT NULL,
+  slot     INTEGER NOT NULL,
   host     TEXT    NOT NULL,
   process  TEXT    NOT NULL,
   node     TEXT    NOT NULL,
@@ -28,9 +28,9 @@ CREATE TABLE IF NOT EXISTS traffic_hourly (
   upload   INTEGER NOT NULL DEFAULT 0,
   download INTEGER NOT NULL DEFAULT 0,
   conns    INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (date, hour, host, process, node)
+  PRIMARY KEY (date, slot, host, process, node)
 );
-CREATE INDEX IF NOT EXISTS idx_traffic_hourly_date ON traffic_hourly(date);
+CREATE INDEX IF NOT EXISTS idx_traffic_slots_date ON traffic_slots(date);
 """
 
 _COLS = ["date", "host", "process", "node", "policy", "proxied", "upload", "download", "conns"]
@@ -66,16 +66,19 @@ class Storage:
         )
         self.conn.commit()
 
-    def upsert_hourly_batch(self, rows):
-        """rows: 可迭代的 (date, hour, host, process, node, policy, proxied, upload, download, conns)。"""
+    def upsert_slots_batch(self, rows):
+        """rows: 可迭代的 (date, slot, host, process, node, policy, proxied, upload, download, conns)。
+
+        slot = 当日第几个 5 分钟槽（分钟计，0/5/10/.../1435）。
+        """
         rows = list(rows)
         if not rows:
             return
         self.conn.executemany(
             """
-            INSERT INTO traffic_hourly (date, hour, host, process, node, policy, proxied, upload, download, conns)
+            INSERT INTO traffic_slots (date, slot, host, process, node, policy, proxied, upload, download, conns)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(date, hour, host, process, node) DO UPDATE SET
+            ON CONFLICT(date, slot, host, process, node) DO UPDATE SET
               upload   = upload   + excluded.upload,
               download = download + excluded.download,
               conns    = conns    + excluded.conns,
@@ -87,7 +90,7 @@ class Storage:
         self.conn.commit()
 
     def query_trend(self, date_from, date_to, bucket="day", proxied=None):
-        """走势序列。bucket: hour(单日24点)/day(逐日)/month(逐月)。
+        """走势序列。bucket: slot(单日288个5分钟点)/day(逐日)/month(逐月)。
 
         返回 [{"t": 刻度标签, "upload": int, "download": int}]，区间内缺数据的桶补零。
         """
@@ -99,13 +102,13 @@ class Storage:
             where_p = ""
 
         points = {}
-        if bucket == "hour":
-            for h, up, down in self.conn.execute(
-                "SELECT hour, SUM(upload), SUM(download) FROM traffic_hourly "
-                "WHERE date = ?" + where_p + " GROUP BY hour", (date_from,)):
-                points[h] = [up or 0, down or 0]
-            keys = list(range(24))
-            labels = {k: f"{k:02d}:00" for k in keys}
+        if bucket == "slot":
+            for s, up, down in self.conn.execute(
+                "SELECT slot, SUM(upload), SUM(download) FROM traffic_slots "
+                "WHERE date = ?" + where_p + " GROUP BY slot", (date_from,)):
+                points[s] = [up or 0, down or 0]
+            keys = list(range(0, 1440, 5))
+            labels = {k: f"{k // 60:02d}:{k % 60:02d}" for k in keys}
         elif bucket == "month":
             for m, up, down in self.conn.execute(
                 "SELECT substr(date,1,7) AS m, SUM(upload), SUM(download) FROM traffic "
@@ -139,10 +142,10 @@ class Storage:
         return [{"t": labels[k], "upload": points.get(k, [0, 0])[0],
                  "download": points.get(k, [0, 0])[1]} for k in keys]
 
-    def hourly_covered(self, date):
-        """该日期是否有小时级记录（早于功能上线的日期永远为 False）。"""
+    def slots_covered(self, date):
+        """该日期是否有 5 分钟级记录（早于功能上线的日期永远为 False）。"""
         return self.conn.execute(
-            "SELECT 1 FROM traffic_hourly WHERE date = ? LIMIT 1", (date,)).fetchone() is not None
+            "SELECT 1 FROM traffic_slots WHERE date = ? LIMIT 1", (date,)).fetchone() is not None
 
     def _fetch_rows(self, date_from, date_to, proxied=None):
         where = ["date >= ?", "date <= ?"]

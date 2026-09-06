@@ -26,8 +26,9 @@ def _today():
 
 
 def _now_parts():
+    """当前 (日期, 5分钟槽)。slot = 分钟计 0/5/10/.../1435。"""
     now = datetime.datetime.now()
-    return now.strftime("%Y-%m-%d"), now.hour
+    return now.strftime("%Y-%m-%d"), (now.hour * 60 + now.minute) // 5 * 5
 
 
 def acquire_single_instance(name="ProxyTraceCollector"):
@@ -60,14 +61,14 @@ def _extract(conn):
 
 
 def _flush(storage, agg):
-    """agg: (date, hour, host, process, node, policy, proxied) -> [up, down, cn]。
+    """agg: (date, slot, host, process, node, policy, proxied) -> [up, down, cn]。
 
-    同时落两张表：日表按天合并（原有口径不变），小时表供走势图按小时取数。
+    同时落两张表：日表按天合并（原有口径不变），槽表供走势图按 5 分钟取数。
     """
     daily = {}
-    hourly_rows = []
-    for (date, hour, host, process, node, policy, proxied), (up, down, cn) in agg.items():
-        hourly_rows.append((date, hour, host, process, node, policy, proxied, up, down, cn))
+    slot_rows = []
+    for (date, slot, host, process, node, policy, proxied), (up, down, cn) in agg.items():
+        slot_rows.append((date, slot, host, process, node, policy, proxied, up, down, cn))
         dk = (date, host, process, node, policy, proxied)
         d = daily.get(dk)
         if d is None:
@@ -80,7 +81,7 @@ def _flush(storage, agg):
         (date, host, process, node, policy, proxied, up, down, cn)
         for (date, host, process, node, policy, proxied), (up, down, cn) in daily.items()
     )
-    storage.upsert_hourly_batch(hourly_rows)
+    storage.upsert_slots_batch(slot_rows)
 
 
 def run(stop_event=None, single_instance=True):
@@ -119,7 +120,7 @@ def run(stop_event=None, single_instance=True):
     client = MihomoClient(cfg)
 
     prev = {}   # 连接 id -> (上次 upload, 上次 download)
-    agg = {}    # (date, hour, host, process, node, policy, proxied) -> [up, down, conns]
+    agg = {}    # (date, slot, host, process, node, policy, proxied) -> [up, down, conns]
 
     print(f"[collector] 启动 | 传输={client.transport} | 数据库={db_path}")
     connected = False
@@ -140,7 +141,7 @@ def run(stop_event=None, single_instance=True):
             stop_event.wait(max(poll_interval, 2.0))
             continue
 
-        date, hour = _now_parts()
+        date, slot = _now_parts()
         seen = {}
         for c in data.get("connections") or []:
             cid = c.get("id")
@@ -163,7 +164,7 @@ def run(stop_event=None, single_instance=True):
             if not is_new and d_up == 0 and d_down == 0:
                 continue
             host, process, node, policy, proxied = _extract(c)
-            key = (date, hour, host, process, node, policy, proxied)
+            key = (date, slot, host, process, node, policy, proxied)
             a = agg.get(key)
             if a is None:
                 a = [0, 0, 0]
