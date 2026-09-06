@@ -331,9 +331,22 @@ class Handler(BaseHTTPRequestHandler):
 
         if u.path == "/api/top":
             q = parse_qs(u.query)
-            date = (q.get("date") or [datetime.date.today().strftime("%Y-%m-%d")])[0]
+            today = datetime.date.today()
+            date = (q.get("date") or [today.strftime("%Y-%m-%d")])[0]
             d_from = (q.get("from") or [date])[0]
             d_to = (q.get("to") or [d_from])[0]
+            try:
+                df = datetime.date.fromisoformat(d_from)
+                dt = datetime.date.fromisoformat(d_to)
+            except ValueError:
+                self._json({"error": "invalid date"}, 400)
+                return
+            if df > dt:
+                df, dt = dt, df
+            if (dt - df).days > 366:
+                self._json({"error": "date range too large"}, 400)
+                return
+            d_from, d_to = df.isoformat(), dt.isoformat()
             dim = (q.get("dim") or ["host"])[0]
             try:
                 top = int((q.get("top") or ["30"])[0])
