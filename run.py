@@ -96,7 +96,7 @@ def main():
 
     if cmd == "app":
         from proxytrace import app
-        app.run()
+        app.run(open_browser="--no-browser" not in rest)
     elif cmd == "stop":
         _stop()
     elif cmd == "collect":
