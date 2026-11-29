@@ -52,7 +52,7 @@ ProxyTrace attaches a "bookkeeper" to Clash: every second it reads a connection 
 
 ## How it works
 
-- Reads mihomo's `/connections` API over the Windows named pipe `\\.\pipe\verge-mihomo` (Clash Verge Rev exposes only the pipe, not a TCP port — handled here, **no Clash config changes needed**).
+- Reads mihomo's `/connections` API over a Windows named pipe. The default configuration tries the legacy `verge-mihomo` pipe and discovers newer Clash Verge Rev pipes in service and standalone core modes. **No Clash config changes needed.**
 - Each connection's `upload`/`download` grows monotonically. The collector remembers each connection id's last byte counts and only adds the **delta** each round; closed connections drop out of the snapshot with their last delta already counted. After a core restart / profile switch, ids are new and treated as new connections.
 - Domain comes from `metadata.host` (accurate even in fake-ip mode), falling back to `sniffHost` → destination IP. Exit node is the proxy chain's `chains[0]`; plain direct shows `DIRECT`.
 
@@ -95,8 +95,8 @@ Other commands: `python run.py test` (check connection), `python run.py app` (ru
 
 | Key | Default | Notes |
 |---|---|---|
-| `transport` | `auto` | `auto` → named pipe on Windows; also `pipe` / `tcp` |
-| `pipe_name` | `verge-mihomo` | named pipe name |
+| `transport` | `auto` | `auto` selects a named pipe on Windows. Set `pipe` to use a fixed name or `tcp` to use the TCP controller. |
+| `pipe_name` | `verge-mihomo` | Keep the default with `auto` to discover the pipe. A custom name pins the connection to that pipe. |
 | `controller_url` | `http://127.0.0.1:9090` | used when `transport=tcp` |
 | `secret` | `""` | external-controller secret (not needed for the pipe) |
 | `poll_interval` | `1.0` | poll seconds |
@@ -112,7 +112,7 @@ Other commands: `python run.py test` (check connection), `python run.py app` (ru
 ## Troubleshooting
 
 - **`启动.vbs` does nothing / page won't open**: run `python run.py test` to check the Clash core connection; make sure Clash Verge Rev is running. Background logs are at `data\proxytrace.log`.
-- **Empty report / page**: collector isn't running, or it just started. Double-click `启动.vbs` and wait a bit.
+- **Empty report / page**: double-click `启动.vbs`, generate some traffic, and refresh after a few seconds. If the page is still empty, run `python run.py test` to check the core connection. For default Clash Verge Rev pipe discovery, set `transport` to `auto` and `pipe_name` to `verge-mihomo`.
 - **Is it running?** Look for `pythonw.exe` in Task Manager, or check `data\proxytrace.pid`.
 - **Stop completely**: double-click `停止.vbs` (or the dashboard's stop button).
 

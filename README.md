@@ -56,7 +56,7 @@ ProxyTrace 给 Clash 外挂一个「记账员」：每秒读取一次连接快�
 
 ## 工作原理
 
-- 通过 Windows 命名管道 `\\.\pipe\verge-mihomo` 访问 mihomo 的 `/connections` 接口（Clash Verge Rev 默认只走管道、不监听 TCP 端口，本工具已适配，**无需你改任何 Clash 配置**）。
+- 通过 Windows 命名管道访问 mihomo 的 `/connections` 接口。默认配置会尝试旧版 `verge-mihomo` 管道，并自动发现新版 Clash Verge Rev 的服务模式和独立内核模式管道，**无需修改 Clash 配置**。
 - 每条连接的 `upload`/`download` 在其生命周期内单调递增。采集器记住每个连接 id 上次的字节数，每轮只累加**增量**；连接关闭后从快照消失，其最后一次增量已计入。内核重启 / 切换订阅后连接 id 全新，自动当作新连接处理。
 - 域名取自 `metadata.host`（fake-ip 模式下也准），缺失时回退到 `sniffHost` → 目标 IP。出口节点取代理链 `chains[0]`，纯直连显示 `DIRECT`。
 
@@ -128,8 +128,8 @@ rules:
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
-| `transport` | `auto` | `auto` 在 Windows 上走命名管道；也可设 `pipe` / `tcp` |
-| `pipe_name` | `verge-mihomo` | 命名管道名 |
+| `transport` | `auto` | `auto` 在 Windows 上自动选择命名管道；可设 `pipe` 固定使用指定管道，或设 `tcp` |
+| `pipe_name` | `verge-mihomo` | 命名管道名。`auto` 下保留默认值即可自动发现；填写其他名称时只用指定管道 |
 | `controller_url` | `http://127.0.0.1:9090` | `transport=tcp` 时使用 |
 | `secret` | `""` | external-controller 密钥（走管道无需） |
 | `poll_interval` | `1.0` | 轮询间隔（秒），越小越精确、开销略增 |
@@ -145,7 +145,7 @@ rules:
 ## 排错
 
 - **双击 `启动.vbs` 没反应 / 网页打不开**：先 `python run.py test` 看能否连上 Clash 内核；确认 Clash Verge Rev 正在运行。后台运行的日志在 `data\proxytrace.log`，可打开查看报错。
-- **报表 / 网页为空**：采集程序没在跑，或刚启动还没产生流量。双击 `启动.vbs` 后稍等片刻再刷新。
+- **报表 / 网页为空**：双击 `启动.vbs` 后产生一些流量，稍等几秒再刷新。仍为空时运行 `python run.py test` 检查内核连接。使用 Clash Verge Rev 的默认管道时，可将 `transport` 设为 `auto`，将 `pipe_name` 设为 `verge-mihomo`。
 - **想确认是否在后台运行**：任务管理器里看有没有 `pythonw.exe`；或看 `data\proxytrace.pid` 是否存在。
 - **彻底停止**：双击 `停止.vbs`（或网页上的停止按钮）。
 

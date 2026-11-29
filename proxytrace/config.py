@@ -3,9 +3,11 @@
 import json
 import os
 
+LEGACY_PIPE_NAME = "verge-mihomo"
+
 DEFAULTS = {
     "transport": "auto",                          # auto | pipe | tcp
-    "pipe_name": "verge-mihomo",                   # Windows 命名管道名（Clash Verge Rev）
+    "pipe_name": LEGACY_PIPE_NAME,                 # auto 模式下保留此值可自动发现管道
     "controller_url": "http://127.0.0.1:9090",     # transport=tcp 时使用
     "secret": "",                                  # external-controller 密钥（管道无需）
     "poll_interval": 1.0,                          # 轮询 /connections 的间隔（秒）

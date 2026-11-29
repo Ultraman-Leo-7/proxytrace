@@ -101,7 +101,7 @@ def run(stop_event=None, single_instance=True):
     agg = {}    # (date, host, process, node, policy, proxied) -> [up, down, conns]
 
     print(f"[collector] 启动 | 传输={client.transport} | 数据库={db_path}")
-    connected = False
+    connected = None
     last_flush = time.time()
 
     while not stop_event.is_set():
@@ -112,10 +112,10 @@ def run(stop_event=None, single_instance=True):
                 print("[collector] 已连接 Clash 内核，开始记账……")
                 connected = True
         except Exception as e:
-            if connected:
-                print(f"[collector] 与 Clash 内核断开（{e}），重试中……")
+            if connected is not False:
+                status = "与 Clash 内核断开" if connected else "无法连接 Clash 内核"
+                print(f"[collector] {status}（{e}），重试中……")
             connected = False
-            prev = {}  # 内核可能重启，清空以免产生错误增量
             stop_event.wait(max(poll_interval, 2.0))
             continue
 

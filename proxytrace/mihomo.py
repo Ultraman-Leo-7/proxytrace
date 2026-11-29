@@ -1,13 +1,16 @@
-r"""mihomo / Clash 控制接口客户端。
+"""mihomo / Clash 控制接口客户端。
 
 支持两种传输：
-  - pipe：Windows 命名管道（Clash Verge Rev 默认只走 \\.\pipe\verge-mihomo），
-          用 ctypes 调 kernel32 直接收发 HTTP/1.1（含 chunked 解码）。
+  - pipe：Windows 命名管道，用 ctypes 调 kernel32 收发 HTTP/1.1。
+          默认配置兼容 Clash Verge Rev 的旧版固定名称和新版带后缀名称。
   - tcp ：开启了 external-controller 的场景，走标准 http.client。
 """
 
 import json
 import os
+import re
+
+from .config import LEGACY_PIPE_NAME
 
 # ------------------------- HTTP 解析（与传输无关） -------------------------
 
@@ -77,6 +80,18 @@ def parse_http_response(raw: bytes):
 # ------------------------- Windows 命名管道传输 -------------------------
 
 _PIPE_READY = os.name == "nt"
+_PIPE_DIRECTORY = "\\\\.\\pipe\\"
+_VERGE_PIPE = re.compile(r"verge-mihomo-(?:production|sidecar-(?:release|debug))-[0-9a-f]{64}", re.I)
+
+
+def _discover_verge_pipes():
+    """枚举仍在监听的新版管道，服务模式优先。"""
+    try:
+        names = os.listdir(_PIPE_DIRECTORY)
+    except OSError:
+        return []
+    return sorted((name for name in names if _VERGE_PIPE.fullmatch(name)), key=str.lower)
+
 
 if _PIPE_READY:
     import ctypes
@@ -117,7 +132,7 @@ if _PIPE_READY:
     _WaitNamedPipeW.restype = wintypes.BOOL
 
     def pipe_request(pipe_name, raw_request: bytes, timeout_ms=3000) -> bytes:
-        path = r"\\.\pipe" + "\\" + pipe_name
+        path = _PIPE_DIRECTORY + pipe_name
         handle = _CreateFileW(path, _GENERIC_READ | _GENERIC_WRITE, 0, None,
                               _OPEN_EXISTING, 0, None)
         if handle == _INVALID_HANDLE_VALUE:
@@ -169,16 +184,19 @@ if _PIPE_READY:
 class MihomoClient:
     def __init__(self, cfg):
         transport = cfg.get("transport", "auto")
+        self.pipe_name = cfg.get("pipe_name", LEGACY_PIPE_NAME)
+        self._auto_pipe = transport == "auto" and _PIPE_READY and self.pipe_name == LEGACY_PIPE_NAME
         if transport == "auto":
-            transport = "pipe" if os.name == "nt" else "tcp"
+            transport = "pipe" if _PIPE_READY else "tcp"
         self.transport = transport
-        self.pipe_name = cfg.get("pipe_name", "verge-mihomo")
         self.controller_url = cfg.get("controller_url", "http://127.0.0.1:9090")
         self.secret = cfg.get("secret", "")
 
-    def _get_pipe(self, path):
-        raw = pipe_request(self.pipe_name, build_request("GET", path, secret=self.secret))
-        return parse_http_response(raw)
+    def _get_pipe_json(self, path, pipe_name):
+        # 自动发现的管道无需密钥。只向配置中的目标发送密钥。
+        secret = "" if self._auto_pipe and pipe_name != LEGACY_PIPE_NAME else self.secret
+        raw = pipe_request(pipe_name, build_request("GET", path, secret=secret))
+        return self._decode_json(path, parse_http_response(raw))
 
     def _get_tcp(self, path):
         import http.client
@@ -195,16 +213,36 @@ class MihomoClient:
         finally:
             conn.close()
 
-    def get(self, path):
-        if self.transport == "pipe":
-            return self._get_pipe(path)
-        return self._get_tcp(path)
-
-    def get_json(self, path):
-        status, _headers, body = self.get(path)
+    @staticmethod
+    def _decode_json(path, response):
+        status, _headers, body = response
         if status != 200:
             raise ConnectionError(f"接口 {path} 返回状态 {status}")
         return json.loads(body.decode("utf-8"))
+
+    def get_json(self, path):
+        if self.transport != "pipe":
+            return self._decode_json(path, self._get_tcp(path))
+
+        try:
+            return self._get_pipe_json(path, self.pipe_name)
+        except (OSError, ValueError) as exc:
+            if not self._auto_pipe:
+                raise
+            error = exc
+
+        # 先复用最近成功的管道。失效后重新发现，以适应内核重启或运行模式切换。
+        for name in [LEGACY_PIPE_NAME, *_discover_verge_pipes()]:
+            if name == self.pipe_name:
+                continue
+            try:
+                data = self._get_pipe_json(path, name)
+            except (OSError, ValueError) as exc:
+                error = exc
+                continue
+            self.pipe_name = name
+            return data
+        raise error
 
     def get_version(self):
         return self.get_json("/version")
