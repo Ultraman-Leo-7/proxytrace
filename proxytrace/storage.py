@@ -1,5 +1,6 @@
 """SQLite 存储：建表（WAL）、批量 UPSERT、按维度查询、保留期清理。"""
 
+import datetime
 import sqlite3
 
 SCHEMA = """
@@ -16,6 +17,20 @@ CREATE TABLE IF NOT EXISTS traffic (
   PRIMARY KEY (date, host, process, node)
 );
 CREATE INDEX IF NOT EXISTS idx_traffic_date ON traffic(date);
+CREATE TABLE IF NOT EXISTS traffic_slots (
+  date     TEXT    NOT NULL,
+  slot     INTEGER NOT NULL,
+  host     TEXT    NOT NULL,
+  process  TEXT    NOT NULL,
+  node     TEXT    NOT NULL,
+  policy   TEXT    NOT NULL DEFAULT '',
+  proxied  INTEGER NOT NULL DEFAULT 0,
+  upload   INTEGER NOT NULL DEFAULT 0,
+  download INTEGER NOT NULL DEFAULT 0,
+  conns    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (date, slot, host, process, node)
+);
+CREATE INDEX IF NOT EXISTS idx_traffic_slots_date ON traffic_slots(date);
 """
 
 _COLS = ["date", "host", "process", "node", "policy", "proxied", "upload", "download", "conns"]
@@ -50,6 +65,87 @@ class Storage:
             rows,
         )
         self.conn.commit()
+
+    def upsert_slots_batch(self, rows):
+        """rows: 可迭代的 (date, slot, host, process, node, policy, proxied, upload, download, conns)。
+
+        slot = 当日第几个 5 分钟槽（分钟计，0/5/10/.../1435）。
+        """
+        rows = list(rows)
+        if not rows:
+            return
+        self.conn.executemany(
+            """
+            INSERT INTO traffic_slots (date, slot, host, process, node, policy, proxied, upload, download, conns)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date, slot, host, process, node) DO UPDATE SET
+              upload   = upload   + excluded.upload,
+              download = download + excluded.download,
+              conns    = conns    + excluded.conns,
+              policy   = excluded.policy,
+              proxied  = excluded.proxied
+            """,
+            rows,
+        )
+        self.conn.commit()
+
+    def query_trend(self, date_from, date_to, bucket="day", proxied=None):
+        """走势序列。bucket: slot(单日288个5分钟点)/day(逐日)/month(逐月)。
+
+        返回 [{"t": 刻度标签, "upload": int, "download": int}]，区间内缺数据的桶补零。
+        """
+        if proxied is True:
+            where_p = " AND proxied = 1"
+        elif proxied is False:
+            where_p = " AND proxied = 0"
+        else:
+            where_p = ""
+
+        points = {}
+        if bucket == "slot":
+            for s, up, down in self.conn.execute(
+                "SELECT slot, SUM(upload), SUM(download) FROM traffic_slots "
+                "WHERE date = ?" + where_p + " GROUP BY slot", (date_from,)):
+                points[s] = [up or 0, down or 0]
+            keys = list(range(0, 1440, 5))
+            labels = {k: f"{k // 60:02d}:{k % 60:02d}" for k in keys}
+        elif bucket == "month":
+            for m, up, down in self.conn.execute(
+                "SELECT substr(date,1,7) AS m, SUM(upload), SUM(download) FROM traffic "
+                "WHERE date >= ? AND date <= ?" + where_p + " GROUP BY m",
+                (date_from, date_to)):
+                points[m] = [up or 0, down or 0]
+            y, mo = int(date_from[:4]), int(date_from[5:7])
+            y2, mo2 = int(date_to[:4]), int(date_to[5:7])
+            keys = []
+            while (y, mo) <= (y2, mo2):
+                keys.append(f"{y:04d}-{mo:02d}")
+                mo += 1
+                if mo > 12:
+                    y, mo = y + 1, 1
+            labels = {k: f"{int(k[5:7])}月" for k in keys}
+        else:  # day
+            for d, up, down in self.conn.execute(
+                "SELECT date, SUM(upload), SUM(download) FROM traffic "
+                "WHERE date >= ? AND date <= ?" + where_p + " GROUP BY date",
+                (date_from, date_to)):
+                points[d] = [up or 0, down or 0]
+            d0 = datetime.date.fromisoformat(date_from)
+            d1 = datetime.date.fromisoformat(date_to)
+            keys = []
+            d = d0
+            while d <= d1:
+                keys.append(d.isoformat())
+                d += datetime.timedelta(days=1)
+            labels = {k: f"{int(k[5:7])}/{int(k[8:10])}" for k in keys}
+
+        return [{"t": labels[k], "upload": points.get(k, [0, 0])[0],
+                 "download": points.get(k, [0, 0])[1]} for k in keys]
+
+    def slots_covered(self, date):
+        """该日期是否有 5 分钟级记录（早于功能上线的日期永远为 False）。"""
+        return self.conn.execute(
+            "SELECT 1 FROM traffic_slots WHERE date = ? LIMIT 1", (date,)).fetchone() is not None
 
     def _fetch_rows(self, date_from, date_to, proxied=None):
         where = ["date >= ?", "date <= ?"]
